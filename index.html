@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>2048 · AI 自动求解</title>
+<style>
+  :root {
+    --bg: #12141b;
+    --panel: #1a1d28;
+    --panel-2: #232838;
+    --board: #252a3a;
+    --cell: #2e3447;
+    --fg: #eef1fa;
+    --muted: #8d95b0;
+    --accent: #f5c84c;
+    --accent-ink: #1d1a08;
+    --line: #30364a;
+    --good: #7ee2a8;
+    --bad: #ff6b5e;
+    --size: min(480px, 92vw, calc(100vh - 300px), calc(100dvh - 300px));
+    --side-w: 340px;
+    --mind-w: 150px;
+    --dsize: min(400px, calc((100vw - var(--side-w) - 132px) / 2), calc(100vh - 370px), calc(100dvh - 370px));
+    --dur: 120ms;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body {
+    min-height: 100dvh;
+    background: radial-gradient(1100px 700px at 15% -10%, #1d2233 0%, var(--bg) 62%) fixed, var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  .app {
+    min-height: 100dvh;
+    display: grid;
+    grid-template-columns: auto var(--side-w);
+    gap: 0 32px; /* 只在左右两栏之间留空；上下行之间的距离由 .extra 自己的外边距决定 */
+    justify-content: center;
+    align-content: center; /* 内容比窗口矮时上下居中，比窗口高时正常滚动 */
+    padding: 28px 24px 32px;
+  }
+  main { display: grid; align-content: start; } /* 各行都拉到最宽那一行的宽度 */
+
+  /* ---------- 顶栏 ---------- */
+  .top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+  h1 { margin: 0; font-size: 46px; line-height: 1; letter-spacing: -1px; display: flex; align-items: center; gap: 10px; }
+  .badge {
+    font-size: 13px; letter-spacing: .08em; padding: 5px 8px 4px; border-radius: 7px;
+    background: var(--accent); color: var(--accent-ink); font-weight: 800;
+  }
+  .scores { display: flex; gap: 8px; }
+  .stat {
+    position: relative; overflow: hidden; min-width: 78px; padding: 8px 12px 7px; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--line); text-align: center;
+  }
+  .stat.lead { border-color: var(--accent); }
+  .stat.lead strong { color: var(--accent); }
+  .stat span { display: block; font-size: 11px; letter-spacing: .12em; color: var(--muted); }
+  .stat strong { display: block; font-size: 20px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  /* 加分时让数字本体放大闪一下。不另放元素，就不会有东西盖住标签 */
+  .stat strong.tick { animation: tick .22s ease-out; }
+  @keyframes tick { 35% { scale: 1.18; color: var(--accent); } }
+  .tagline { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+
+  /* ---------- 棋盘 ---------- */
+  /* 尺寸变量定义在棋盘自己身上：对决的棋盘小一号，里面的格子和数字块跟着缩 */
+  .board {
+    --gap: calc(var(--size) * 0.026);
+    --unit: calc((var(--size) - 5 * var(--gap)) / 4);
+    --radius: calc(var(--size) * 0.028);
+    position: relative; width: var(--size); height: var(--size); flex: none;
+    background: var(--board); border-radius: var(--radius);
+    box-shadow: 0 20px 50px -20px rgba(0, 0, 0, .7), inset 0 0 0 1px rgba(255, 255, 255, .04);
+    touch-action: none;
+  }
+  .arena.duel .board { --size: var(--dsize); }
+  .board.shake { animation: shake 200ms; }
+  @keyframes shake { 25% { translate: -6px 0; } 75% { translate: 6px 0; } }
+
+  .grid i, .tile {
+    position: absolute; left: var(--gap); top: var(--gap);
+    width: var(--unit); height: var(--unit); border-radius: calc(var(--radius) * .55);
+  }
+  .grid i { background: var(--cell); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .025); }
+  .tiles, .fx { position: absolute; inset: 0; }
+  .fx { overflow: hidden; border-radius: inherit; pointer-events: none; z-index: 1; }
+
+  /* 位置放在 translate、缩放放在 scale：两个属性各管各的，缩放不会把中心带偏 */
+  .tile {
+    display: grid; place-items: center;
+    font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em;
+    background: var(--c); color: var(--fg);
+    transition: translate var(--dur) ease-in-out;
+  }
+  .board.no-anim .tile { transition: none; animation: none; }
+  .tile.pop { animation: pop var(--dur) ease; }
+  .tile.pop-big { animation: pop-big var(--dur) ease; }
+  .tile.spawn { animation: spawn calc(var(--dur) * 1.2) ease backwards; animation-delay: calc(var(--dur) * .6); }
+  @keyframes pop { 0%, 100% { scale: 1; } 45% { scale: 1.22; } }
+  @keyframes pop-big { 0%, 100% { scale: 1; } 40% { scale: 1.38; } }
+  @keyframes spawn { from { scale: 0; opacity: 0; } }
+
+  .d1, .d2 { font-size: calc(var(--unit) * .43); }
+  .d3 { font-size: calc(var(--unit) * .35); }
+  .d4 { font-size: calc(var(--unit) * .28); }
+  .d5 { font-size: calc(var(--unit) * .225); }
+  .d6 { font-size: calc(var(--unit) * .185); }
+
+  /* 每种数字块的颜色写成变量 --c，粒子特效直接沿用 */
+  .t2 { --c: #39405c; --fg: #dfe5f7; }
+  .t4 { --c: #465284; }
+  .t8 { --c: #4f63d9; }
+  .t16 { --c: #7a4fe6; }
+  .t32 { --c: #a94ae0; }
+  .t64 { --c: #d4479f; }
+  .t128 { --c: #ef4b6f; box-shadow: 0 0 calc(var(--unit) * .22) color-mix(in srgb, var(--c) 55%, transparent); }
+  .t256, .t512, .t1024, .t2048, .t4096, .t8192, .t16384 { --fg: #1c1408; }
+  .t256 { --c: #f8703f; box-shadow: 0 0 calc(var(--unit) * .22) color-mix(in srgb, var(--c) 55%, transparent); }
+  .t512 { --c: #ff9a2e; box-shadow: 0 0 calc(var(--unit) * .22) color-mix(in srgb, var(--c) 55%, transparent); }
+  .t1024 { --c: #ffc531; box-shadow: 0 0 calc(var(--unit) * .24) color-mix(in srgb, var(--c) 55%, transparent); }
+  .t2048 { --c: #ffe45c; box-shadow: 0 0 calc(var(--unit) * .3) color-mix(in srgb, var(--c) 65%, transparent); }
+  .t4096 { --c: #8cf2a6; box-shadow: 0 0 calc(var(--unit) * .3) color-mix(in srgb, var(--c) 60%, transparent); }
+  .t8192 { --c: #6fd8ff; box-shadow: 0 0 calc(var(--unit) * .32) color-mix(in srgb, var(--c) 60%, transparent); }
+  .t16384 { --c: #fff; box-shadow: 0 0 calc(var(--unit) * .34) color-mix(in srgb, var(--c) 70%, transparent); }
+  .tbig { --c: #0c0d12; box-shadow: inset 0 0 0 2px #fff; }
+
+  /* 合并时溅出的小火花：每个从数字块中心飞向 --dx/--dy（以格子边长为单位）。
+     火花是白心加一圈数字块自己的颜色：飞出来的头一会儿它们还压在数字块上，纯用数字块的颜色会看不见 */
+  .fx i {
+    position: absolute; left: var(--gap); top: var(--gap); width: var(--unit); height: var(--unit);
+    display: grid; place-items: center;
+    box-shadow: none; /* 宿主借了数字块的类名来拿颜色，数字块的发光不要 */
+  }
+  .fx i::after {
+    content: ""; width: 15%; height: 15%; border-radius: 50%; background: #fff;
+    box-shadow: 0 0 0 2px var(--c, #fff), 0 0 12px var(--c, #fff);
+    animation: fly .7s ease-out forwards;
+  }
+  @keyframes fly {
+    from { translate: 0 0; opacity: 1; scale: 1; }
+    to { translate: calc(var(--dx, 0) * var(--unit)) calc(var(--dy, 0) * var(--unit)); opacity: 0; scale: .35; }
+  }
+
+  .combo {
+    position: absolute; z-index: 1; left: 50%; top: 42%; translate: -50% 0;
+    font-size: calc(var(--size) * .07); font-weight: 900; color: var(--accent);
+    /* 金字压在数字块上：一圈深色描边把它和下面的数字分开 */
+    text-shadow: 0 0 2px #12141b, -2px -2px 0 #12141b, 2px -2px 0 #12141b, -2px 2px 0 #12141b, 2px 2px 0 #12141b,
+      0 -2px 0 #12141b, 0 2px 0 #12141b, -2px 0 0 #12141b, 2px 0 0 #12141b, 0 3px 12px rgba(0, 0, 0, .8);
+    opacity: 0; pointer-events: none;
+  }
+  .combo.show { animation: combo .9s ease-out; }
+  @keyframes combo {
+    0% { opacity: 0; scale: .6; }
+    18% { opacity: 1; scale: 1.12; }
+    30% { scale: 1; }
+    75% { opacity: 1; }
+    100% { opacity: 0; translate: -50% -28px; }
+  }
+
+  .toast {
+    position: absolute; z-index: 1; left: 50%; top: 9%; translate: -50% 0;
+    padding: 8px 14px; border-radius: 999px; background: var(--accent); color: var(--accent-ink);
+    font-weight: 700; font-size: 14px; white-space: nowrap; opacity: 0; pointer-events: none;
+  }
+  .toast.show { animation: toast 1.8s ease; }
+  @keyframes toast { 0% { opacity: 0; margin-top: -8px; } 12%, 78% { opacity: 1; margin-top: 0; } 100% { opacity: 0; } }
+
+  /* 结算层：遮罩压暗棋盘，文字放在不透明的卡片上，避免和数字块叠在一起 */
+  .overlay {
+    position: absolute; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center;
+    padding: calc(var(--size) * .06); border-radius: var(--radius);
+    background: rgba(14, 16, 22, .7); backdrop-filter: blur(5px);
+    opacity: 0; visibility: hidden; transition: opacity .25s, visibility .25s;
+  }
+  .overlay.show { opacity: 1; visibility: visible; }
+  .overlay .tag {
+    display: none; padding: 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+    font-weight: 700; font-size: 14px; white-space: nowrap;
+  }
+  .overlay.as-tag { background: rgba(14, 16, 22, .5); }
+  .overlay.as-tag .tag { display: block; }
+  .overlay.as-tag .dialog { display: none; }
+  .dialog {
+    padding: calc(var(--size) * .05) calc(var(--size) * .055); text-align: center;
+    border-radius: calc(var(--radius) * 1.4); background: var(--panel); border: 1px solid var(--line);
+    box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .7);
+  }
+  .dialog h2 { margin: 0 0 6px; font-size: calc(var(--size) * .072); }
+  .dialog h2.win { color: var(--good); }
+  .dialog h2.lose { color: var(--bad); }
+  .dialog p { margin: 0 0 16px; color: var(--muted); font-size: calc(var(--size) * .031); white-space: nowrap; }
+  .dialog .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .dialog .btn { padding: 9px 14px; }
+
+  /* ---------- 棋盘旁的"AI 的想法" ---------- */
+  .arena.solo { display: flex; gap: 16px; width: calc(var(--size) + 16px + var(--mind-w)); }
+  .mind { flex: 1; min-width: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; }
+  .mind .title { font-size: 12px; letter-spacing: .12em; color: var(--muted); }
+  .mind .dirs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; min-height: 0; }
+  .dir { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 6px; text-align: center; color: var(--muted); }
+  .dir .track { position: relative; background: var(--panel-2); border-radius: 8px; overflow: hidden; }
+  .dir .fill {
+    position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--v, 0) * 1%);
+    background: #4a5273; transition: height .25s ease-out;
+  }
+  .dir.pick { color: var(--accent); font-weight: 700; }
+  .dir.pick .fill { background: linear-gradient(180deg, #ffe45c, #f5a623); }
+  .dir.dead .track { opacity: .3; }
+  .mind.idle { opacity: .5; }
+  .dir .arrow { font-size: 15px; line-height: 1.2; }
+
+  .say {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 10px 12px; font-size: 12.5px; line-height: 1.5; min-height: 84px; align-self: end;
+  }
+  .say .who { display: block; font-size: 11px; letter-spacing: .12em; color: var(--accent); margin-bottom: 4px; }
+  .say.flash { animation: say .35s ease-out; }
+  @keyframes say { from { opacity: .2; translate: 0 4px; } }
+
+  /* 对决：两个棋盘并排，想法条压扁成横条放在各自棋盘下面，点评通栏放最下面 */
+  .arena.duel { width: calc(var(--dsize) * 2 + 20px); }
+  .duel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .seat { margin: 0; display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .seat figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .seat figcaption b { font-size: 15px; }
+  .seat figcaption b::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    margin-right: 8px; background: var(--good);
+  }
+  .seat.ai figcaption b::before { background: var(--accent); }
+  .seat figcaption small { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+  .arena.duel .mind { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .arena.duel .mind .title, .arena.duel .mind .say { display: none; }
+  .arena.duel .dir { grid-template-rows: auto auto; gap: 4px; }
+  .arena.duel .dir .track { height: 8px; }
+  .arena.duel .dir .fill { top: 0; bottom: auto; height: 100%; width: calc(var(--v, 0) * 1%); transition: width .25s ease-out; }
+  .arena.duel .dir.pick .fill { background: linear-gradient(90deg, #f5a623, #ffe45c); }
+  .arena.duel > .say { margin-top: 12px; min-height: 0; padding: 9px 14px; }
+  .arena.duel > .say .who { display: inline; margin: 0 10px 0 0; } /* 对决里气泡只有一行高：谁说的和那句话排在同一行 */
+  /* 想法条的四个格子包在一层 .dirs 里：对决里让这一层占满棋盘宽度，四个格子才铺得开 */
+  .arena.duel .mind { grid-template-columns: 1fr; }
+  .arena.duel .mind .dirs { gap: 8px; }
+
+  .hint { margin: 12px 0 0; text-align: center; color: var(--muted); font-size: 12.5px; }
+  .hint .touch { display: none; }
+
+  /* ---------- 侧栏 ---------- */
+  .side { display: grid; gap: 14px; width: var(--side-w); grid-row: span 2; align-self: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: .12em; color: var(--muted); font-weight: 600; }
+
+  .actions { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; }
+  .btn {
+    appearance: none; border: 1px solid var(--line); background: var(--panel-2); color: var(--fg);
+    font: inherit; font-weight: 600; font-size: 14px; padding: 10px 8px; border-radius: 11px; cursor: pointer;
+    transition: filter .15s;
+  }
+  .btn:hover:not(:disabled) { filter: brightness(1.18); }
+  .btn:active:not(:disabled) { translate: 0 1px; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+  .btn.primary.on { background: #ff6b5e; color: #fff; }
+
+  .label { display: block; margin: 14px 0 6px; font-size: 12px; letter-spacing: .12em; color: var(--muted); }
+  /* 对决的右栏选项多（还有一栏只在 AI 代打时出现的"速度"），所以排得紧凑些：
+     音效开关和「新对决」同一行，目标的说明和"目标"两个字同一行 */
+  .actions.duel { grid-template-columns: 1.6fr 1fr; }
+  .actions .toggle { padding: 7px 10px; align-self: center; }
+  .label-row { display: flex; justify-content: space-between; align-items: baseline; margin: 14px 0 6px; }
+  .label-row .label { margin: 0; }
+  .label-row small { color: var(--muted); font-size: 11.5px; }
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; background: var(--panel-2); border-radius: 11px; }
+  .seg button {
+    appearance: none; border: 0; background: transparent; color: var(--muted);
+    font: inherit; font-size: 13.5px; font-weight: 600; padding: 7px 0; border-radius: 8px; cursor: pointer;
+  }
+  .seg button.on { background: #3b4259; color: var(--fg); }
+  .seg.mode { margin-bottom: 16px; }
+  .seg.mode button { padding: 10px 0; font-size: 14px; }
+  .seg.mode button.on { background: var(--accent); color: var(--accent-ink); }
+  .level-note { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); min-height: 1.4em; }
+
+  .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+  .toggle {
+    appearance: none; font: inherit; font-size: 13px; font-weight: 600; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+  }
+  .toggle::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    margin-right: 8px; background: var(--line);
+  }
+  .toggle.on { color: var(--fg); border-color: #4a5273; background: var(--panel-2); }
+  .toggle.on::before { background: var(--good); box-shadow: 0 0 8px var(--good); }
+
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; margin: 0; font-size: 14px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .meter { margin-top: 12px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7a4fe6, var(--accent)); transition: width .2s; }
+
+  .summary { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+  .bar { display: grid; grid-template-columns: 46px 1fr 42px; align-items: center; gap: 8px; margin: 7px 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .bar .track { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
+  .bar .track i { display: block; height: 100%; background: linear-gradient(90deg, #7a4fe6, #ef4b6f, #ffc531); border-radius: 4px; }
+  .bar b { text-align: right; font-weight: 600; }
+  .empty { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+  .link { margin-top: 10px; background: none; border: 0; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; padding: 0; text-decoration: underline dotted; }
+
+  /* ---------- 左栏下方：原理说明 ---------- */
+  .extra { margin-top: 14px; }
+  .how summary { cursor: pointer; font-size: 13px; letter-spacing: .12em; color: var(--muted); font-weight: 600; }
+  .how p { margin: 10px 0 0; font-size: 13px; line-height: 1.65; color: var(--muted); }
+  .seed { margin: 4px 0 0; text-align: center; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 900px) { /* 只按屏幕宽度切换，不看指针类型（判断不可靠） */
+    .hint .pc { display: none; }
+    .hint .touch { display: inline; }
+    .app { grid-template-columns: min(92vw, 480px); justify-items: center; gap: 18px; padding: 16px 12px 24px; }
+    .side { order: 1; width: min(92vw, 480px); grid-row: auto; } /* 手机上操作按钮紧跟棋盘，说明放最后 */
+    .extra { order: 2; }
+    .dialog p { white-space: normal; }
+    /* 顶栏在窄屏上放不下 46px 标题加三个分数框，整体收紧 */
+    .top { gap: 12px; }
+    h1 { font-size: 34px; }
+    .badge { font-size: 11px; padding: 4px 6px 3px; }
+    .scores { flex: 1; gap: 6px; }
+    .stat { flex: 1; min-width: 0; padding: 6px 4px 5px; }
+    .stat span { font-size: 10px; letter-spacing: .08em; }
+    .stat strong { font-size: 16px; }
+    /* 手机上：想法列拆开，条和点评上下排；点评放最下面 */
+    .arena.solo { flex-direction: column; gap: 10px; width: 100%; }
+    #mind-solo { display: contents; }
+    .mind .title { display: none; }
+    #say-solo { min-height: 0; }
+    .dir { grid-template-rows: auto auto; gap: 4px; }
+    .dir .track { height: 10px; }
+    .dir .fill { top: 0; bottom: auto; height: 100%; width: calc(var(--v, 0) * 1%); transition: width .25s ease-out; }
+    .dir.pick .fill { background: linear-gradient(90deg, #f5a623, #ffe45c); }
+    .arena.duel { width: 100%; }
+    /* 手机上棋盘和它所在的格子一样宽。--size 必须是个确定的像素数：棋盘里数字块的位置是拿它算出来的，
+       写成 100% 的话，百分比会被理解成"数字块自身的百分之几"，数字块全挤到左上角 */
+    .seat { container-type: inline-size; }
+    .arena.duel .board { --size: 100cqw; }
+    .duel-grid { grid-template-columns: 1fr; gap: 22px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main>
+    <header class="top">
+      <h1>2048<span class="badge">AI</span></h1>
+      <div class="scores" data-only="solo">
+        <div class="stat"><span>分数</span><strong id="score">0</strong></div>
+        <div class="stat"><span>最高</span><strong id="best">0</strong></div>
+        <div class="stat"><span>最大块</span><strong id="max-tile">0</strong></div>
+      </div>
+      <div class="scores" data-only="duel" hidden>
+        <div class="stat" id="box-me"><span id="label-me">你</span><strong id="d-me">0</strong></div>
+        <div class="stat" id="box-ai"><span>AI</span><strong id="d-ai">0</strong></div>
+        <div class="stat"><span>目标</span><strong id="d-target">2,048</strong></div>
+      </div>
+    </header>
+    <p class="tagline" id="tagline"></p>
+
+    <!-- 经典模式：一个棋盘，旁边是 AI 的想法 -->
+    <section class="arena solo" data-only="solo">
+      <div class="board" id="board"></div>
+      <div class="mind" id="mind-solo">
+        <div class="say" id="say-solo"><span class="who">AI 说</span><span class="text"></span></div>
+      </div>
+    </section>
+
+    <!-- 对决模式：你的棋盘对 AI 的棋盘 -->
+    <section class="arena duel" data-only="duel" id="duel-arena" hidden
+             data-result="" data-me-moves="0" data-ai-moves="0">
+      <div class="duel-grid">
+        <figure class="seat me">
+          <figcaption><b id="name-me">你</b><small id="cap-me"></small></figcaption>
+          <div class="board" id="board-me"></div>
+          <div class="mind" id="mind-me"></div>
+        </figure>
+        <figure class="seat ai">
+          <figcaption><b id="name-ai">AI</b><small id="cap-ai"></small></figcaption>
+          <div class="board" id="board-ai"></div>
+          <div class="mind" id="mind-ai"></div>
+        </figure>
+      </div>
+      <div class="say" id="say-duel"><span class="who" id="who-duel">AI 说</span><span class="text"></span></div>
+    </section>
+
+    <p class="hint" id="hint"></p>
+    <p class="seed"><span id="seed-label">本局随机种子</span> <span id="seed"></span></p>
+  </main>
+
+  <aside class="side">
+    <section class="card">
+      <div class="seg mode" id="seg-mode"></div>
+
+      <div data-only="solo" id="ctl-solo">
+        <div class="actions">
+          <button class="btn primary" id="btn-ai">▶ AI 接管</button>
+          <button class="btn" id="btn-new">新对局</button>
+          <button class="btn" id="btn-undo" disabled>撤销</button>
+        </div>
+        <label class="label">速度</label>
+        <div class="seg" id="seg-speed"></div>
+        <label class="label">棋力</label>
+        <div class="seg" id="seg-level"></div>
+        <p class="level-note" id="level-note"></p>
+        <div class="toggles">
+          <button class="toggle" id="tg-coach">教练</button>
+          <button class="toggle" id="tg-sound">音效</button>
+        </div>
+      </div>
+
+      <div data-only="duel" id="ctl-duel" hidden>
+        <div class="actions duel">
+          <button class="btn primary" id="btn-duel-new">新对决</button>
+          <button class="toggle" id="tg-sound-duel">音效</button>
+        </div>
+        <label class="label">我方</label>
+        <div class="seg" id="seg-pilot"></div>
+        <label class="label">对手</label>
+        <div class="seg" id="seg-foe"></div>
+        <div class="label-row"><label class="label">目标</label><small id="duel-note"></small></div>
+        <div class="seg" id="seg-target"></div>
+        <div id="duel-speed">
+          <label class="label">速度</label>
+          <div class="seg" id="seg-duel-speed"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" data-only="solo" id="card-live-solo">
+      <h2>AI 实时</h2>
+      <dl class="kv">
+        <dt>搜索深度</dt><dd id="st-depth">—</dd>
+        <dt>每步耗时</dt><dd id="st-ms">—</dd>
+        <dt>搜索速度</dt><dd id="st-nps">—</dd>
+        <dt>本局步数</dt><dd id="st-moves">0</dd>
+        <dt>默契度</dt><dd id="st-agree">—</dd>
+      </dl>
+      <div class="meter" id="depth-meter" title="实际搜到的深度 / 本步目标深度"><i></i></div>
+    </section>
+
+    <section class="card" data-only="duel" id="card-live-duel" hidden>
+      <h2>对决态势</h2>
+      <dl class="kv">
+        <dt>步数（<span id="dd-who">你 / AI</span>）</dt><dd id="dd-moves">0 / 0</dd>
+        <dt>分差</dt><dd id="dd-lead">平</dd>
+        <dt>目标</dt><dd id="dd-target">1,024</dd>
+      </dl>
+    </section>
+
+    <section class="card" data-only="solo" id="card-record-solo">
+      <h2>AI 战绩</h2>
+      <div id="record"></div>
+      <button class="link" id="btn-reset-record" hidden>清空战绩</button>
+    </section>
+
+    <section class="card" data-only="duel" id="card-record-duel" hidden>
+      <h2>对决战绩</h2>
+      <div id="duel-record"></div>
+      <button class="link" id="btn-reset-duel" hidden>清空战绩</button>
+    </section>
+  </aside>
+
+  <!-- 只在经典模式显示：对决模式比什么，顶栏下面一句话就说清了 -->
+  <section class="extra" data-only="solo">
+    <details class="card how">
+      <summary>AI 是怎么想的</summary>
+      <p>每一步，AI 把自己能走的每个方向都试一遍；走完之后，每个空格再分别假设冒出 2（九成）和 4（一成），如此往下算若干层。</p>
+      <p>算到底层时给局面打分：空格多、挨着的相同数字多、大数字沿一条边从大到小排、零散的小数字少，分就高。然后按出现概率加权求期望，选期望最高的方向。</p>
+      <p>数字种类越多局面越危险，就往下多算几层；每步有思考时限，超时就沿用已经算完的那一层。棋盘旁的四根条就是它给每个方向打的分。</p>
+    </details>
+  </section>
+</div>
+
+<script src="engine.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
